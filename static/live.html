@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Guess my drawing: live</title>
+<style>
+  body{margin:0;height:100vh;display:grid;grid-template-columns:auto 1fr;align-items:center;gap:6vw;padding:0 6vw;box-sizing:border-box;
+       background:#F3F5EF;color:#143029;font-family:system-ui,sans-serif}
+  #qr img{width:min(36vw,70vh);display:block;border-radius:12px}
+  #qr p{margin:16px 0 0;font-size:1.8vw;text-align:center}
+  h1{margin:0;font-size:3.4vw}
+  #knows{margin:1vh 0 4vh;font-size:1.6vw;line-height:1.4;color:#4A5F58}
+  #acc{font-size:13vw;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+  #count{font-size:2.4vw}
+</style>
+</head>
+<body>
+<div id="qr"><img src="/qr.svg" alt="QR code to the drawing page"><p id="url"></p></div>
+<div>
+  <h1>Model <span id="v"></span></h1>
+  <div id="knows"></div>
+  <div id="acc">-</div>
+  <div id="count">No votes yet</div>
+</div>
+<script>
+const $=id=>document.getElementById(id);$("url").textContent=location.host;
+async function tick(){try{const s=await(await fetch("/stats",{cache:"no-store"})).json(),n=s.right+s.wrong;
+  $("v").textContent=s.version;$("knows").textContent="Knows "+s.knows.length+" things: "+s.knows.slice(0,10).join(", ")+(s.knows.length>10?"...":"");
+  $("acc").textContent=n?Math.round(100*s.right/n)+"%":"-";
+  $("count").textContent=n?`right, according to you (${n} vote${n>1?"s":""})`:"No votes yet"}catch{}
+  setTimeout(tick,1500)}
+tick();
+</script>
+</body>
+</html>
