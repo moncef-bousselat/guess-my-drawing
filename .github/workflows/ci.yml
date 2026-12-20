@@ -8,5 +8,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Download model v2 (not in git, see Dockerfile)
+        run: |
+          curl -fsSL -o models/v2.onnx https://huggingface.co/Xenova/quickdraw-mobilevit-small/resolve/ceb1c5cc6d623c6cffac36dca08c1903ba879755/onnx/model.onnx
+          echo "7f75b9ae64fc07da1ebad845b20be8d54f9fa04796927ddc7d27c7745727416a  models/v2.onnx" | sha256sum -c
       - run: pip install -r requirements.txt pytest httpx
       - run: pytest -q
