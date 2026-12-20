@@ -25,23 +25,25 @@ All times below were measured on 20 December 2026, during the rehearsal.
 5. **Try v0:** `git push`, red in 22 seconds, nothing deployed. v2 is still there, and so are the votes
    (proof that nothing was deployed: every deployment resets them).
 
-## Tuesday 22 December, evening
+## After each rehearsal: destroy the app
+
+The app costs about $2.80 a day; the bootstrap layer almost nothing. Destroy only the app:
+
+    gh variable set DEPLOY_ENABLED --body false
+    terraform -chdir=infra/app destroy -var image_tag=unused
+
+## Tuesday 22 December, evening: recreate it
 
 1. **Check the accounts:** `aws sts get-caller-identity` (the personal account) and `gh auth status`.
-2. **Reset `main` to v1.** `main` ends on the v0 commit after every rehearsal.
-
-   If the service still runs (a normal deployment, about 6 minutes):
-
-       echo '{ "model": "v1" }' > config.json && git commit -qam "Reset the demo to v1" && git push
-
-   If it was destroyed (from nothing, about 7 minutes):
+2. **Reset `main` to v1 and recreate everything** (`main` ends on the v0 commit after a rehearsal). The push
+   creates the service from nothing, about 7 minutes:
 
        echo '{ "model": "v1" }' > config.json && git commit -qam "Reset the demo to v1"
        gh variable set DEPLOY_ENABLED --body true
        git push
 
    **Do not open the URL before the pipeline is green.** A device that asks too early remembers "this name
-   does not exist" for up to 15 minutes (DNS negative cache).
+   does not exist" for up to 15 minutes (DNS negative cache). The URL is at the end of the `deploy` job.
 3. **Check the live app:** `/health` shows v1 and the new commit, `/live` shows the QR code. Vote once from your
    phone and check that the vote shows on `/live`.
 4. **Make the slide's QR code** from the final URL (it stays the same for every deployment, but changes if the
@@ -52,10 +54,6 @@ All times below were measured on 20 December 2026, during the rehearsal.
 5. **Rebuild the local v1 image** (the old one predates the commit on `/live`):
 
        docker build -t guess-my-drawing:v1 .
-
-6. **Record the fallback video** (see "If something goes wrong"): a full v2 push from `git push` to green with
-   `/live` visible, and a v0 push going red. Keep it on the laptop, not online.
-7. **Reset `main` to v1 again** if the recording deployed v2.
 
 Leaving it up overnight costs about $1.50.
 
@@ -69,8 +67,7 @@ Open, in this order, with a big font:
 4. Browser tab: `https://gu-....ecs.eu-west-3.on.aws/live` (check: model v1, the commit, 0 votes)
 5. Browser tab: the repository's **Actions** tab, last run green.
 6. Editor: `.github/workflows/deploy.yml` and `infra/app/main.tf`.
-7. The fallback video, ready to play.
-8. Phone: hotspot ready, in case the venue Wi-Fi blocks something.
+7. Phone: hotspot ready, in case the venue Wi-Fi blocks something.
 
 Checks: `curl -s https://gu-....ecs.eu-west-3.on.aws/health` shows v1. `gh variable list` shows
 `DEPLOY_ENABLED true`. If you will show the plan in step 2, run it once now: it needs
@@ -115,13 +112,11 @@ Red in about 22 s (`only 1/10 recognised`), `deploy` skipped. `/live` still show
 | Step | Problem | Fallback |
 |---|---|---|
 | 1 | Docker does not start | Skip it: say what happens, the point is only "localhost is not reachable" |
-| 2 | Live URL down | Check the Actions tab and `/health`. If it cannot come back in 2 minutes, play the video |
-| 3 | Pipeline red or stuck | Play the video of the v2 push. Look at the failed step later: the README lists the errors met so far |
+| 2 | Live URL down | Check `/health` and the service in the ECS console: ECS restarts a crashed task by itself within a couple of minutes |
+| 3 | Pipeline red | Open the failed step; the README's "Common errors" lists everything met so far. The live app keeps running the previous version, which is the point of the talk |
 | 3 | Canary slower than expected | Keep talking about what the canary does; the pipeline fails on its own after 20 minutes |
 | 4 | Nobody votes, Wi-Fi blocked | Phones on mobile data, or vote yourself from your phone |
 | 5 | v0 goes green (should not happen) | Stop: the quality gate is broken. Revert with `git revert --no-edit HEAD && git push` |
-
-There is no second copy of the service any more: Terraform manages one service. The video is the fallback.
 
 ## After the talk
 
