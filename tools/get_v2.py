@@ -16,7 +16,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from model import Model  # noqa: E402
 from samples import DOODLES  # noqa: E402
 
-REPO = "https://huggingface.co/Xenova/quickdraw-mobilevit-small/resolve/ceb1c5cc6d623c6cffac36dca08c1903ba879755/"  # pinned: the model is not in git
+REPO = "https://huggingface.co/Xenova/quickdraw-mobilevit-small/resolve/ceb1c5cc6d623c6cffac36dca08c1903ba879755/"  # pinned: the same file every time
 MODELS = ROOT / "models"
 
 

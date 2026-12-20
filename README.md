@@ -42,7 +42,7 @@ The infrastructure is code too (Terraform), in two layers:
 | `model.py` | Loads a model version and makes a guess |
 | `preprocess.py` | Turns pen strokes into the 28x28 image the model expects |
 | `config.json` | Which model version goes into the image |
-| `models/` | `v0` and `v1` (ONNX files), and the labels and image settings of each version. `v2.onnx` is downloaded, see below |
+| `models/` | Every version: the ONNX file, and the labels and image settings the model expects |
 | `static/` | The two web pages |
 | `tests/` | The tests, including the **quality gate**: a model that fails on its own labels is refused |
 | `Dockerfile` | The image: Python, the dependencies, the model, and the commit it was built from |
@@ -54,9 +54,6 @@ The infrastructure is code too (Terraform), in two layers:
 | `tools/make_v0.py` | Makes v0 (needs `pip install onnx`) |
 | `tools/get_v2.py` | Downloads v2 and picks the image settings that work best on seven sample doodles |
 | `tools/export_v1.py` | Converts the original PyTorch weights of v1 to ONNX (needs `torch` and `onnx`) |
-
-**Why v2 is not in git:** the Hugging Face repository has no licence that clearly allows republishing the
-file. So the Dockerfile and the pipeline download it from a pinned revision and check its sha256.
 
 ## Prerequisites
 
@@ -82,7 +79,6 @@ Run the tests:
 
     python -m venv .venv && . .venv/bin/activate
     pip install -r requirements.txt pytest httpx
-    curl -fsSL -o models/v2.onnx https://huggingface.co/Xenova/quickdraw-mobilevit-small/resolve/ceb1c5cc6d623c6cffac36dca08c1903ba879755/onnx/model.onnx
     pytest -v
 
 Try the quality gate: set `config.json` to `v0` and run `pytest` again. One test fails with
@@ -159,8 +155,7 @@ Measured: about **TBD** minutes from push to a working URL when nothing exists y
 
 **Job `test`** (every push, every pull request):
 1. get the code, install Python 3.13;
-2. download v2 and check its sha256;
-3. install the dependencies and run `pytest`. One of the tests is the quality gate: it draws the samples the
+2. install the dependencies and run `pytest`. One of the tests is the quality gate: it draws the samples the
    model claims to know and requires at least 70% right.
 
 **Job `deploy`** (only on `main`, only if `test` passed, only if `DEPLOY_ENABLED` is `true`):
@@ -219,7 +214,6 @@ previous version. Put things back with `git revert HEAD && git push`. Measured t
 | No default VPC | `aws ec2 create-default-vpc --region eu-west-3` |
 | The task keeps restarting, logs say `exec format error` | The image was built for ARM (Apple Silicon). Build with `--platform linux/amd64` |
 | The task keeps restarting, health checks fail | The container must listen on port 8000 and answer `/health`. Look at the logs in the log group `/ecs/guess-my-drawing` |
-| `sha256sum: WARNING: 1 computed checksum did NOT match` | The v2 download is broken or changed. The URL is pinned to a revision, so try again; never just remove the check |
 | The pipeline times out while `/health` alternates between two commits | The canary is still running, or ECS rolled back. Look at the service's **Deployments** tab in the ECS console and at the logs |
 | The QR code points to `localhost` | Expected on your laptop: open the deployed URL instead |
 

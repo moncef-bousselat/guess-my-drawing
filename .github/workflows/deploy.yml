@@ -12,8 +12,6 @@ permissions:
 env:
   AWS_REGION: eu-west-3
   REPOSITORY: guess-my-drawing # the ECR repository, created by infra/bootstrap
-  V2_URL: https://huggingface.co/Xenova/quickdraw-mobilevit-small/resolve/ceb1c5cc6d623c6cffac36dca08c1903ba879755/onnx/model.onnx
-  V2_SHA256: 7f75b9ae64fc07da1ebad845b20be8d54f9fa04796927ddc7d27c7745727416a
 
 jobs:
   test:
@@ -26,11 +24,6 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-
-      - name: Download model v2 (not in git, see the Dockerfile)
-        run: |
-          curl -fsSL -o models/v2.onnx "$V2_URL"
-          echo "$V2_SHA256  models/v2.onnx" | sha256sum -c
 
       - name: Install dependencies
         run: pip install -r requirements.txt pytest httpx
