@@ -158,6 +158,26 @@ resource "aws_iam_role_policy" "deploy" {
         Resource = "arn:aws:ecs:eu-west-3:${local.account}:service/default/${local.name}"
       },
       { Sid = "ServiceRegistersTaskDefinitions", Effect = "Allow", Action = "ecs:RegisterTaskDefinition", Resource = "*" },
+      # Creating an Express service also needs these (AWS Service Authorization Reference, "dependent actions")
+      {
+        Sid      = "CreateNeedsTheDefaultCluster"
+        Effect   = "Allow"
+        Action   = "ecs:CreateCluster"
+        Resource = "arn:aws:ecs:eu-west-3:${local.account}:cluster/default"
+      },
+      {
+        Sid      = "CreateNeedsAGateway"
+        Effect   = "Allow"
+        Action   = ["ecs:CreateGateway", "ecs:AssociateGatewayWithCluster"]
+        Resource = "*"
+      },
+      {
+        Sid       = "TagOnlyWhileCreating"
+        Effect    = "Allow"
+        Action    = "ecs:TagResource"
+        Resource  = "*"
+        Condition = { StringEquals = { "ecs:CreateAction" = ["CreateExpressGatewayService", "CreateCluster", "RegisterTaskDefinition"] } }
+      },
       {
         Sid      = "PassOnlyTheTwoEcsRoles"
         Effect   = "Allow"
