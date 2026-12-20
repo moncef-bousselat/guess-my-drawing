@@ -7,4 +7,7 @@ ADD --checksum=sha256:7f75b9ae64fc07da1ebad845b20be8d54f9fa04796927ddc7d27c77457
     https://huggingface.co/Xenova/quickdraw-mobilevit-small/resolve/ceb1c5cc6d623c6cffac36dca08c1903ba879755/onnx/model.onnx models/v2.onnx
 COPY . .
 EXPOSE 8000
+# Last, so a new commit does not invalidate the cached layers above
+ARG GIT_SHA=dev
+ENV GIT_SHA=$GIT_SHA
 CMD uvicorn app:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips "*"

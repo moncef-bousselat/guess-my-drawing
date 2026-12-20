@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from typing import Annotated
 
@@ -11,6 +12,7 @@ from model import Model
 
 ROOT = Path(__file__).parent
 MODEL = Model(json.loads((ROOT / "config.json").read_text())["model"])
+COMMIT = os.environ.get("GIT_SHA", "dev")  # set at build time, shows which version is live
 
 app = FastAPI(title="Guess my drawing")
 # Kept in memory on purpose: it resets on every deploy. A real app needs a database.
@@ -43,12 +45,12 @@ def feedback(body: Feedback):
 
 @app.get("/stats")
 def get_stats():
-    return {"version": MODEL.version, "knows": MODEL.labels, "right": stats["right"], "wrong": stats["wrong"]}
+    return {"version": MODEL.version, "commit": COMMIT, "knows": MODEL.labels, "right": stats["right"], "wrong": stats["wrong"]}
 
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "version": MODEL.version}
+    return {"status": "ok", "version": MODEL.version, "commit": COMMIT}
 
 
 @app.get("/qr.svg")

@@ -11,7 +11,8 @@ def first_guess(strokes):
 
 
 def test_health():
-    assert client.get("/health").json()["status"] == "ok"
+    health = client.get("/health").json()
+    assert health["status"] == "ok" and health["commit"]
 
 
 def test_bad_drawing_is_rejected():
