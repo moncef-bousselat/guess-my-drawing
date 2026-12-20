@@ -35,12 +35,12 @@ The app costs about $2.80 a day; the bootstrap layer almost nothing. Destroy onl
 ## Tuesday 22 December, evening: recreate it
 
 1. **Check the accounts:** `aws sts get-caller-identity` (the personal account) and `gh auth status`.
-2. **Reset `main` to v1 and recreate everything** (`main` ends on the v0 commit after a rehearsal). The push
-   creates the service from nothing, about 7 minutes:
+2. **Recreate everything from v1.** `main` must say v1 (`git pull && cat config.json`). If it says v0 after
+   another rehearsal, first: `echo '{ "model": "v1" }' > config.json && git commit -qam "Reset the demo to v1" && git push`.
+   Then this creates the service from nothing, about 7 minutes:
 
-       echo '{ "model": "v1" }' > config.json && git commit -qam "Reset the demo to v1"
        gh variable set DEPLOY_ENABLED --body true
-       git push
+       gh workflow run deploy.yml --ref main
 
    **Do not open the URL before the pipeline is green.** A device that asks too early remembers "this name
    does not exist" for up to 15 minutes (DNS negative cache). The URL is at the end of the `deploy` job.
