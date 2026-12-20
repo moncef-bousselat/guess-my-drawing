@@ -7,3 +7,5 @@ tests
 tools
 *.pth
 models/v2.onnx
+infra
+.claude
