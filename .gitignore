@@ -4,3 +4,6 @@ __pycache__/
 data/
 models/v2.onnx
 .claude/
+.terraform/
+*.tfstate
+*.tfstate.*
