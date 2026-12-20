@@ -60,6 +60,9 @@ resource "aws_ecs_express_gateway_service" "app" {
   scaling_target {
     min_task_count = 1 # exactly one task: the votes live in its memory
     max_task_count = 1
+    # AWS's defaults, written out: left empty, the provider fails with "inconsistent result after apply"
+    auto_scaling_metric       = "AVERAGE_CPU"
+    auto_scaling_target_value = 60
   }
 }
 
