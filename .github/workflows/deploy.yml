@@ -4,13 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch: # the "Run workflow" button: deploys main again, for example after a terraform destroy
 
 permissions:
   contents: read
 
 env:
   AWS_REGION: eu-west-3
-  SERVICE: guess-my-drawing # the ECR repository and the ECS service share this name
+  REPOSITORY: guess-my-drawing # the ECR repository, created by infra/bootstrap
   V2_URL: https://huggingface.co/Xenova/quickdraw-mobilevit-small/resolve/ceb1c5cc6d623c6cffac36dca08c1903ba879755/onnx/model.onnx
   V2_SHA256: 7f75b9ae64fc07da1ebad845b20be8d54f9fa04796927ddc7d27c7745727416a
 
@@ -39,8 +40,8 @@ jobs:
 
   deploy:
     needs: test # nothing is deployed unless every test passed
-    # DEPLOY_ENABLED is a repository variable, set once the AWS setup exists (see README)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    # DEPLOY_ENABLED is a repository variable, set once infra/bootstrap exists (see README)
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -60,14 +61,14 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           mask-aws-account-id: true
 
-      - name: Work out the image name and the service
+      - name: Work out the image name and the state bucket
         run: |
           ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
           COMMIT=${GITHUB_SHA::7}
           echo "COMMIT=$COMMIT" >> "$GITHUB_ENV"
           echo "REGISTRY=$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com" >> "$GITHUB_ENV"
-          echo "IMAGE=$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/$SERVICE:$COMMIT" >> "$GITHUB_ENV"
-          echo "SERVICE_ARN=arn:aws:ecs:$AWS_REGION:$ACCOUNT:service/default/$SERVICE" >> "$GITHUB_ENV"
+          echo "IMAGE=$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/$REPOSITORY:$COMMIT" >> "$GITHUB_ENV"
+          echo "STATE_BUCKET=guess-my-drawing-tfstate-$ACCOUNT" >> "$GITHUB_ENV"
 
       - name: Build the image (linux/amd64, tagged with the commit)
         run: docker build --platform linux/amd64 --build-arg GIT_SHA="$COMMIT" -t "$IMAGE" .
@@ -77,17 +78,21 @@ jobs:
           aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
           docker push "$IMAGE"
 
-      - name: Tell ECS to run the new image
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.16.6
+          terraform_wrapper: false
+
+      - name: Create or update the infrastructure (terraform apply)
+        working-directory: infra/app
         run: |
-          aws ecs update-express-gateway-service \
-            --service-arn "$SERVICE_ARN" \
-            --primary-container "image=$IMAGE,containerPort=8000" \
-            --query 'service.status' --output text
+          terraform init -input=false -backend-config="bucket=$STATE_BUCKET"
+          terraform apply -input=false -auto-approve -var image_tag="$COMMIT"
 
       - name: Wait until every visitor gets the new commit
         run: |
-          URL=$(aws ecs describe-express-gateway-service --service-arn "$SERVICE_ARN" \
-            --query 'service.activeConfigurations[0].ingressPaths[0].endpoint' --output text)
+          URL=$(terraform -chdir=infra/app output -raw url)
           echo "Polling $URL/health for commit $COMMIT"
           # During the canary only 5% of requests reach the new version, so 10 answers in a row means 100%.
           streak=0
