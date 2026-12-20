@@ -1,0 +1,105 @@
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: eu-west-3
+  SERVICE: guess-my-drawing # the ECR repository and the ECS service share this name
+  V2_URL: https://huggingface.co/Xenova/quickdraw-mobilevit-small/resolve/ceb1c5cc6d623c6cffac36dca08c1903ba879755/onnx/model.onnx
+  V2_SHA256: 7f75b9ae64fc07da1ebad845b20be8d54f9fa04796927ddc7d27c7745727416a
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v7
+
+      - name: Install Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Download model v2 (not in git, see the Dockerfile)
+        run: |
+          curl -fsSL -o models/v2.onnx "$V2_URL"
+          echo "$V2_SHA256  models/v2.onnx" | sha256sum -c
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest httpx
+
+      - name: Run the tests, including the model quality gate
+        run: pytest -v
+
+  deploy:
+    needs: test # nothing is deployed unless every test passed
+    # DEPLOY_ENABLED is a repository variable, set once the AWS setup exists (see README)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: deploy # one deployment at a time, the next one waits
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # lets GitHub prove to AWS who is asking (OIDC), so no AWS keys are stored
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v7
+
+      - name: Log in to AWS (OIDC, no stored keys)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Work out the image name and the service
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          COMMIT=${GITHUB_SHA::7}
+          echo "COMMIT=$COMMIT" >> "$GITHUB_ENV"
+          echo "REGISTRY=$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com" >> "$GITHUB_ENV"
+          echo "IMAGE=$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/$SERVICE:$COMMIT" >> "$GITHUB_ENV"
+          echo "SERVICE_ARN=arn:aws:ecs:$AWS_REGION:$ACCOUNT:service/default/$SERVICE" >> "$GITHUB_ENV"
+
+      - name: Build the image (linux/amd64, tagged with the commit)
+        run: docker build --platform linux/amd64 --build-arg GIT_SHA="$COMMIT" -t "$IMAGE" .
+
+      - name: Push the image to ECR
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          docker push "$IMAGE"
+
+      - name: Tell ECS to run the new image
+        run: |
+          aws ecs update-express-gateway-service \
+            --service-arn "$SERVICE_ARN" \
+            --primary-container "image=$IMAGE,containerPort=8000" \
+            --query 'service.status' --output text
+
+      - name: Wait until every visitor gets the new commit
+        run: |
+          URL=https://$(aws ecs describe-express-gateway-service --service-arn "$SERVICE_ARN" \
+            --query 'service.activeConfigurations[0].ingressPaths[0].endpoint' --output text)
+          echo "Polling $URL/health for commit $COMMIT"
+          # During the canary only 5% of requests reach the new version, so 10 answers in a row means 100%.
+          streak=0
+          deadline=$((SECONDS + 20 * 60))
+          until [ $streak -ge 10 ]; do
+            if [ $SECONDS -ge $deadline ]; then
+              echo "::error::Commit $COMMIT is still not live after 20 minutes"
+              exit 1
+            fi
+            live=$(curl -fs --max-time 5 "$URL/health" | jq -r .commit) || live="no answer"
+            if [ "$live" = "$COMMIT" ]; then streak=$((streak + 1)); else streak=0; fi
+            echo "$(date +%T)  live: $live  ($streak/10 in a row)"
+            sleep 3
+          done
+          echo "Commit $COMMIT is live for everyone at $URL"
