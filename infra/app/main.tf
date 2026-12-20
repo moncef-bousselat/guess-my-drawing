@@ -52,7 +52,8 @@ resource "aws_ecs_express_gateway_service" "app" {
     image          = "${local.account}.dkr.ecr.eu-west-3.amazonaws.com/${local.name}:${var.image_tag}"
     container_port = 8000
     aws_logs_configuration {
-      log_group = aws_cloudwatch_log_group.app.name
+      log_group         = aws_cloudwatch_log_group.app.name
+      log_stream_prefix = "app" # the provider docs say optional, but the AWS API requires it
     }
   }
 
