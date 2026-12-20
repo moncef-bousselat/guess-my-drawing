@@ -18,10 +18,10 @@ is tested, and only a version that passes the tests is deployed to AWS, with no 
 flowchart LR
     dev[You: git push] --> gh
     subgraph gh[GitHub Actions]
-        test[test: pytest + quality gate] -->|only if green| deploy[deploy: build, push, update]
+        test[test: pytest + quality gate] -->|only if green| deploy[deploy: build, push, terraform apply]
     end
     deploy -->|image tagged with the commit| ecr[(Amazon ECR)]
-    deploy -->|update-express-gateway-service| ecs
+    deploy -->|terraform apply -var image_tag=commit| ecs
     subgraph aws[AWS, eu-west-3]
         ecr --> ecs[ECS Express Mode: HTTPS load balancer + 1 Fargate task]
     end
@@ -29,6 +29,12 @@ flowchart LR
 ```
 
 GitHub proves who it is to AWS with a short-lived token (OIDC), so no AWS key is stored anywhere.
+
+The infrastructure is code too (Terraform), in two layers:
+- `infra/bootstrap`: what rarely changes and what the pipeline must not touch (its own permissions). Applied once,
+  by a person. Free or almost free.
+- `infra/app`: the running app (the Express Mode service and its log group). Applied by the pipeline on every push:
+  if nothing exists it creates everything, if only the commit changed it only deploys the new image.
 
 | File | Role |
 |---|---|
@@ -41,13 +47,13 @@ GitHub proves who it is to AWS with a short-lived token (OIDC), so no AWS key is
 | `tests/` | The tests, including the **quality gate**: a model that fails on its own labels is refused |
 | `Dockerfile` | The image: Python, the dependencies, the model, and the commit it was built from |
 | `.github/workflows/deploy.yml` | The pipeline: `test` on every push, `deploy` on `main` if the tests pass |
-| `deploy/setup.sh` | One-time AWS setup: ECR repository, roles, GitHub OIDC provider, deploy role |
-| `deploy/create.sh` | The first deployment, by hand |
-| `deploy/destroy.sh` | Deletes everything that costs money |
+| `infra/bootstrap/main.tf` | One-time setup: Terraform state bucket, ECR repository, the two ECS roles, the GitHub deploy role |
+| `infra/bootstrap/terraform.tfvars` | Your GitHub repository's identity, as GitHub puts it in its tokens |
+| `infra/app/main.tf` | The running app: the Express Mode service (image tag as a variable) and its log group |
+| `infra/*/.terraform.lock.hcl` | The exact provider version Terraform uses, the same on every machine |
 | `tools/make_v0.py` | Makes v0 (needs `pip install onnx`) |
 | `tools/get_v2.py` | Downloads v2 and picks the image settings that work best on seven sample doodles |
 | `tools/export_v1.py` | Converts the original PyTorch weights of v1 to ONNX (needs `torch` and `onnx`) |
-| `RUNBOOK.md` | The live demo, minute by minute |
 
 **Why v2 is not in git:** the Hugging Face repository has no licence that clearly allows republishing the
 file. So the Dockerfile and the pipeline download it from a pinned revision and check its sha256.
@@ -58,7 +64,8 @@ file. So the Dockerfile and the pipeline download it from a pinned revision and 
 - Python 3.13 (3.12 works too) to run the tests
 - For the deployment: an AWS account, [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
   recent enough to know `aws ecs create-express-gateway-service` (2.44 works; check with `aws ecs help | grep express`),
-  the [GitHub CLI](https://cli.github.com/) (`gh auth login`), `jq` and `curl`
+  the [GitHub CLI](https://cli.github.com/) (`gh auth login`), [Terraform](https://developer.hashicorp.com/terraform/install)
+  1.10 or newer, `jq` and `curl`
 
 ## Run it on your laptop
 
@@ -91,67 +98,60 @@ run `aws ec2 create-default-vpc --region eu-west-3`).
 
        aws sts get-caller-identity
 
-2. **Create the GitHub repository and push the code**, with deployment still off (the `deploy` job only
-   runs once the repository variable `DEPLOY_ENABLED` is `true`, so this first push only runs the tests):
+2. **Create the GitHub repository and push the code.** Deployment is off until the repository variable
+   `DEPLOY_ENABLED` is `true`, so this first push only runs the tests:
 
        gh repo create guess-my-drawing --public --source . --push
 
-3. **Create the AWS side:**
+3. **Tell AWS which GitHub repository to trust.** GitHub's token contains a `sub` claim saying which repository
+   and branch is asking. Repositories created after 15 July 2026 use numeric IDs in it, so ask GitHub for the
+   exact prefix and put it in `infra/bootstrap/terraform.tfvars`:
 
-       deploy/setup.sh OWNER/guess-my-drawing
+       gh api repos/OWNER/guess-my-drawing/actions/oidc/customization/sub --jq .sub_claim_prefix
+       # for example repo:OWNER@12345/guess-my-drawing@67890
 
-   It creates, or reuses if they already exist:
+4. **Create the AWS side (bootstrap):**
+
+       terraform -chdir=infra/bootstrap init
+       terraform -chdir=infra/bootstrap apply
+
+   If your account has no GitHub OIDC provider yet, add `-var create_github_oidc_provider=true` to `apply`.
+   Otherwise Terraform only reads the existing one and never changes or deletes it. It creates:
+   - the S3 bucket `guess-my-drawing-tfstate-<account id>`, where the pipeline keeps the state of `infra/app`
+     (versioned, so a broken state can be recovered);
    - the ECR repository `guess-my-drawing`, where images are stored;
-   - `ecsTaskExecutionRole` (trusted by `ecs-tasks.amazonaws.com`, policy `AmazonECSTaskExecutionRolePolicy`):
-     ECS uses it to pull the image and write the logs;
-   - `ecsInfrastructureRoleForExpressServices` (trusted by `ecs.amazonaws.com`, policy
-     `AmazonECSInfrastructureRoleforExpressGatewayServices`): Express Mode uses it to create the load balancer,
-     security groups, certificate and scaling for you;
-   - the GitHub OIDC provider, so AWS accepts GitHub's tokens;
+   - `guess-my-drawing-task-execution` (policy `AmazonECSTaskExecutionRolePolicy`): ECS uses it to pull the image
+     and write the logs;
+   - `guess-my-drawing-infrastructure` (policy `AmazonECSInfrastructureRoleforExpressGatewayServices`): Express
+     Mode uses it to create the load balancer, certificate, security groups and scaling for you;
    - `guess-my-drawing-deploy`, the role GitHub Actions uses. It trusts **only the `main` branch of this
-     repository**, and may only push to this one ECR repository, update and describe this one service, and
-     pass the two ECS roles to ECS.
+     repository**. It may push to this one ECR repository, read and write the state of `infra/app`, manage this
+     one service and its log group, and pass the two ECS roles to ECS. It has **no IAM rights**, so a commit
+     cannot give the pipeline more power.
 
-   About the trust: GitHub's token contains a `sub` claim that says which repository and branch is asking.
-   Repositories created after 15 July 2026 use numeric IDs in it, for example
-   `repo:OWNER@12345/guess-my-drawing@67890:ref:refs/heads/main`. `setup.sh` asks GitHub for the exact
-   prefix with `gh api repos/OWNER/guess-my-drawing/actions/oidc/customization/sub`.
+   Its own state (`infra/bootstrap/terraform.tfstate`) stays on your laptop and out of git.
 
-4. **Give GitHub the deploy role** (a secret, so its ARN never appears in the logs):
+5. **Give GitHub the deploy role and turn the pipeline on:**
 
-       gh secret set AWS_DEPLOY_ROLE_ARN --body "$(aws iam get-role --role-name guess-my-drawing-deploy --query Role.Arn --output text)"
+       gh secret set AWS_DEPLOY_ROLE_ARN --body "$(terraform -chdir=infra/bootstrap output -raw deploy_role_arn)"
+       gh variable set DEPLOY_ENABLED --body true
 
-New IAM roles can take about a minute to work. If the next step fails with an error about assuming a role,
-wait a minute and run it again.
+   The ARN is a secret so it never appears in the public logs (it contains your account ID). It is not a
+   password: only a token from `main` of this repository can use the role.
 
-## First deployment, by hand
+## First deployment
 
-Do it once by hand to see every piece, and to see why nobody wants to do it for every change.
+Push anything to `main`, or click **Run workflow** in the Actions tab. The pipeline builds and pushes the image,
+then `terraform apply` finds no service in the state and creates it: an **ECS Express Mode** service with port
+8000, health check `/health`, 1 vCPU, 2 GB and exactly 1 task (the votes live in the memory of that one task).
+Express Mode creates the HTTPS load balancer, certificate and security groups for you.
 
-    export AWS_REGION=eu-west-3
-    REGISTRY=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.eu-west-3.amazonaws.com
-    TAG=$(git rev-parse --short HEAD)
+The URL is at the end of the `deploy` job, `https://gu-....ecs.eu-west-3.on.aws`, or with
+`terraform -chdir=infra/app output -raw url` (after the `init` shown in "Cleanup"). Open `/live` on it: the QR
+code now works on phones. The URL stays the same for every deployment, but a destroyed and recreated service
+gets a new one.
 
-    # 1. build the image for the processors AWS runs (also needed on an Apple Silicon Mac)
-    docker build --platform linux/amd64 --build-arg GIT_SHA=$TAG -t $REGISTRY/guess-my-drawing:$TAG .
-
-    # 2. log in to ECR and push the image
-    aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
-    docker push $REGISTRY/guess-my-drawing:$TAG
-
-    # 3. create the service and wait for its URL
-    deploy/create.sh $TAG
-
-`create.sh` creates an **ECS Express Mode** service: port 8000, health check `/health`, 1 vCPU, 2 GB,
-exactly 1 task (the votes live in the memory of that one task). Express Mode creates the HTTPS load balancer,
-certificate and security groups for you. It prints the public URL, `https://....ecs.eu-west-3.on.aws`.
-Open `/live` on it: the QR code now works on phones.
-
-Measured: about **TBD** minutes for the first creation.
-
-Then turn the pipeline on:
-
-    gh variable set DEPLOY_ENABLED --body true
+Measured: about **TBD** minutes from push to a working URL when nothing exists yet.
 
 ## How the pipeline works
 
@@ -168,12 +168,14 @@ Then turn the pipeline on:
    AWS checks it against the deploy role's trust policy and hands back credentials valid for one hour;
 2. **Build the image** for linux/amd64, tagged with the short commit, with the commit inside (`GIT_SHA`);
 3. **Push it to ECR;**
-4. **Tell ECS to run it:** `aws ecs update-express-gateway-service` with the full container definition, image
-   *and* port 8000 (send both, so the port is not lost);
+4. **Create or update the infrastructure:** `terraform apply -var image_tag=<commit>` in `infra/app`. Terraform
+   compares the code with what exists: usually only the image changed, so it updates the service in place;
 5. **Wait until every visitor gets it:** poll `/health` every 3 seconds until 10 answers in a row show the new
    commit. Fail after 20 minutes.
 
-Only one deployment runs at a time (`concurrency: deploy`); a push during a deployment waits its turn.
+Only one deployment runs at a time (`concurrency: deploy`, and Terraform's lock file in S3); a push during a
+deployment waits its turn. In a real team you would also run `terraform plan` on every pull request and review
+it before merging, because a broken Terraform change goes straight to production here.
 
 **What happens on AWS during an update (canary):** Express Mode starts the new version next to the old one and
 sends it 5% of the traffic for 3 minutes. If more than 1% of requests fail, it rolls back on its own. Otherwise
@@ -186,7 +188,8 @@ versions answer, and `/live` can jump between two scores.
     git commit -am "Ship v2: 345 doodles" && git push
 
 Watch the run in the **Actions** tab (or `gh run watch`). When it is green, refresh `/live`: same URL, model
-`v2`, the new commit, and the cat is recognised. Measured from `git push` to everyone on v2: **TBD**.
+`v2`, the new commit, and the cat is recognised. Measured from `git push` to everyone on v2: about
+**6 to 7 minutes** (about 1 minute of tests, build and push, 2 minutes for the new task to start, then the canary).
 
 The votes are back to zero: they live in the memory of the task, and the deployment replaced the task.
 A real application would keep them in a database.
@@ -197,33 +200,53 @@ A real application would keep them in a database.
     git commit -am "Try v0" && git push
 
 The `test` job goes red (`only 1/10 recognised`), `deploy` is skipped, and the live app keeps running the
-previous version. Put things back with `git revert HEAD && git push`. Measured time to red: **TBD**.
+previous version. Put things back with `git revert HEAD && git push`. Measured time to red: **23 seconds**.
 
 ## Common errors
 
 | Error | Cause and fix |
 |---|---|
-| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The token's `sub` does not match the deploy role's trust policy. Check `gh api repos/OWNER/REPO/actions/oidc/customization/sub` and run `deploy/setup.sh OWNER/REPO` again (it updates the trust policy). Also happens on another branch than `main`, which is intended |
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The token's `sub` does not match the deploy role's trust policy. Check `gh api repos/OWNER/REPO/actions/oidc/customization/sub`, fix `infra/bootstrap/terraform.tfvars` and apply bootstrap again. Also happens on another branch than `main`, which is intended |
 | `Credentials could not be loaded` / `Could not load credentials from any providers` | The `AWS_DEPLOY_ROLE_ARN` secret is missing or empty, or the job has no `id-token: write` permission |
 | The `deploy` job is skipped although the tests are green | `DEPLOY_ENABLED` is not `true`: `gh variable set DEPLOY_ENABLED --body true` |
-| `AccessDenied ... ecs:UpdateExpressGatewayService` or `iam:PassRole` | The deploy role's policy does not cover the service or role named in the error. The service must be called `guess-my-drawing` in the cluster `default` |
-| `aws: error: argument operation: Invalid choice` on an `express-gateway-service` command | Your AWS CLI is too old: update it |
-| `create.sh` fails with `Unable to assume the service linked role` | The new roles are not visible yet. Wait a minute and run it again |
+| `AccessDeniedException ... is not authorized to perform: ecs:...` or `iam:PassRole` | The deploy role lacks that action. Add it to the `deploy` policy in `infra/bootstrap/main.tf`, scoped to this service if possible, and apply bootstrap again. The service must be called `guess-my-drawing` in the cluster `default` |
+| `Resource Already Exists` with `not authorized to perform: ecs:DescribeServices` inside | Not a real conflict: Terraform could not check for a leftover service. Same fix as the row above |
+| `missing required field ... AwsLogsConfiguration.LogStreamPrefix` | The AWS API requires `log_stream_prefix`, although the Terraform docs say it is optional |
+| `Provider produced inconsistent result after apply` | A provider bug when a value is left for AWS to choose: write the value in the code. The resource was created anyway but marked *tainted*: run `terraform -chdir=infra/app untaint <resource>` before the next apply, or Terraform will delete and recreate it |
+| `Error acquiring the state lock` | Another apply is running (wait), or one crashed. Only if you are sure nothing runs: `terraform force-unlock <id>` |
+| `EntityAlreadyExists` or `RepositoryAlreadyExistsException` on the bootstrap apply | Leftovers with the same names from an earlier setup. Delete them, or import them into the state |
+| `ValidationException: Unable to assume IAM role ... AWSServiceRoleForApplicationAutoScaling_ECSService` during the first creation | AWS is creating that role for the first time in your account. Express Mode retries by itself; it passed within a minute here |
 | No default VPC | `aws ec2 create-default-vpc --region eu-west-3` |
 | The task keeps restarting, logs say `exec format error` | The image was built for ARM (Apple Silicon). Build with `--platform linux/amd64` |
-| The task keeps restarting, health checks fail | The service lost port 8000, or the health check path is not `/health`. The update must send `containerPort=8000` with the image |
+| The task keeps restarting, health checks fail | The container must listen on port 8000 and answer `/health`. Look at the logs in the log group `/ecs/guess-my-drawing` |
 | `sha256sum: WARNING: 1 computed checksum did NOT match` | The v2 download is broken or changed. The URL is pinned to a revision, so try again; never just remove the check |
-| The pipeline times out while `/health` alternates between two commits | The canary is still running, or ECS rolled back. Look at the service's **Deployments** tab in the ECS console and at the task logs in CloudWatch |
+| The pipeline times out while `/health` alternates between two commits | The canary is still running, or ECS rolled back. Look at the service's **Deployments** tab in the ECS console and at the logs |
 | The QR code points to `localhost` | Expected on your laptop: open the deployed URL instead |
 
 ## Cleanup and what it costs
 
-    deploy/destroy.sh
+Stop the pipeline first, so a push does not recreate what you delete:
 
-It deletes the service(s), the ECR repository and its images, the log groups (they survive the service) and
-the GitHub deploy role, then lists anything left in eu-west-3 that costs money. It keeps the two ECS roles
-and the GitHub OIDC provider: they are free and other projects may use them. The load balancer can take a few
-minutes to disappear after the last service.
+    gh variable set DEPLOY_ENABLED --body false
+
+**Delete the running app** (the part that costs money: service, load balancer, task, log group):
+
+    terraform -chdir=infra/app init -backend-config="bucket=guess-my-drawing-tfstate-$(aws sts get-caller-identity --query Account --output text)"
+    terraform -chdir=infra/app destroy -var image_tag=unused
+
+To bring it back, set `DEPLOY_ENABLED` to `true` and click **Run workflow**: you get a new URL.
+
+**Delete everything else** (state bucket, ECR repository and images, the three roles), only after the app:
+
+    terraform -chdir=infra/bootstrap destroy
+
+It never deletes the GitHub OIDC provider unless bootstrap created it. Then check that nothing is left in
+eu-west-3 (Express Mode can take a few minutes to remove the load balancer after the last service):
+
+    aws ecs list-services --cluster default --region eu-west-3
+    aws elbv2 describe-load-balancers --region eu-west-3 --query "LoadBalancers[].LoadBalancerName"
+    aws ecr describe-repositories --region eu-west-3 --query "repositories[].repositoryName"
+    aws logs describe-log-groups --region eu-west-3 --query "logGroups[?contains(logGroupName, 'guess-my-drawing')].logGroupName"
 
 While it runs, in eu-west-3 (AWS public prices, December 2026):
 
@@ -235,5 +258,5 @@ While it runs, in eu-west-3 (AWS public prices, December 2026):
 | ECR storage (a few images of 300 MB) | $0.10 per GB-month | under $0.01 |
 | **Total** | | **about $2.80 a day**, under $0.15 an hour |
 
-A second copy of the service (the demo fallback) shares the load balancer and adds about $1.55 a day.
+The bootstrap layer alone costs almost nothing (a few cents a month of S3 and ECR storage).
 Delete everything when you are done: forgetting it costs about $85 a month.
