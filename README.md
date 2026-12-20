@@ -53,6 +53,7 @@ The infrastructure is code too (Terraform), in two layers:
 | `infra/*/.terraform.lock.hcl` | The exact provider version Terraform uses, the same on every machine |
 | `tools/make_v0.py` | Makes v0 (needs `pip install onnx`) |
 | `tools/get_v2.py` | Downloads v2 and picks the image settings that work best on seven sample doodles |
+| `RUNBOOK.md` | The live demo: what to open, the exact commands, the measured times, the fallbacks |
 | `tools/export_v1.py` | Converts the original PyTorch weights of v1 to ONNX (needs `torch` and `onnx`) |
 
 ## Prerequisites
@@ -147,7 +148,8 @@ The URL is at the end of the `deploy` job, `https://gu-....ecs.eu-west-3.on.aws`
 code now works on phones. The URL stays the same for every deployment, but a destroyed and recreated service
 gets a new one.
 
-Measured: about **TBD** minutes from push to a working URL when nothing exists yet.
+Measured: **7 minutes** from push to a working URL when nothing exists yet (about 1 minute of tests, build and
+push, then 5 to 6 minutes for Express Mode to create the load balancer, certificate and task).
 
 ## How the pipeline works
 
