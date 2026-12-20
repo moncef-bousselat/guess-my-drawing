@@ -153,7 +153,8 @@ resource "aws_iam_role_policy" "deploy" {
         Sid    = "ManageThisService"
         Effect = "Allow"
         Action = ["ecs:CreateExpressGatewayService", "ecs:UpdateExpressGatewayService",
-        "ecs:DeleteExpressGatewayService", "ecs:DescribeExpressGatewayService"]
+          "ecs:DeleteExpressGatewayService", "ecs:DescribeExpressGatewayService",
+        "ecs:DescribeServices"] # Terraform checks for a leftover service with the same name before creating
         Resource = "arn:aws:ecs:eu-west-3:${local.account}:service/default/${local.name}"
       },
       { Sid = "ServiceRegistersTaskDefinitions", Effect = "Allow", Action = "ecs:RegisterTaskDefinition", Resource = "*" },
