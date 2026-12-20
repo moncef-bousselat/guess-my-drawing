@@ -12,6 +12,16 @@ is tested, and only a version that passes the tests is deployed to AWS, with no 
 
 `config.json` chooses which version is baked into the image: `{ "model": "v1" }`.
 
+What each version answers for the same hand-drawn cat (`tests/samples.py`):
+
+| Version | Answer for the cat | Quality gate |
+|---|---|---|
+| v0, random weights | "6", 41% | **refused**: 1 of 10 digits right |
+| v1, digits (2022) | "0", 99.3% | passes: 10 of 10 digits |
+| v2, 345 doodles | "cat", 94% | passes: 7 of 7 doodles (cat 94%, house 53%, sun 100%, star 100%, smiley face 92%, envelope 93%, ladder 100%) |
+
+v1 is very sure and completely wrong: confidence is not correctness, which is why the gate tests answers.
+
 ## How it fits together
 
 ```mermaid
@@ -53,15 +63,14 @@ The infrastructure is code too (Terraform), in two layers:
 | `infra/*/.terraform.lock.hcl` | The exact provider version Terraform uses, the same on every machine |
 | `tools/make_v0.py` | Makes v0 (needs `pip install onnx`) |
 | `tools/get_v2.py` | Downloads v2 and picks the image settings that work best on seven sample doodles |
-| `RUNBOOK.md` | The live demo: what to open, the exact commands, the measured times, the fallbacks |
 | `tools/export_v1.py` | Converts the original PyTorch weights of v1 to ONNX (needs `torch` and `onnx`) |
+| `RUNBOOK.md` | The live demo: the story, what to open, the exact commands, the measured times |
 
 ## Prerequisites
 
 - Docker (with `buildx`, included in Docker Desktop and recent Docker Engine)
 - Python 3.13 (3.12 works too) to run the tests
-- For the deployment: an AWS account, [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
-  recent enough to know `aws ecs create-express-gateway-service` (2.44 works; check with `aws ecs help | grep express`),
+- For the deployment: an AWS account, [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html),
   the [GitHub CLI](https://cli.github.com/) (`gh auth login`), [Terraform](https://developer.hashicorp.com/terraform/install)
   1.10 or newer, `jq` and `curl`
 
@@ -186,7 +195,7 @@ versions answer, and `/live` can jump between two scores.
 
 Watch the run in the **Actions** tab (or `gh run watch`). When it is green, refresh `/live`: same URL, model
 `v2`, the new commit, and the cat is recognised. Measured from `git push` to everyone on v2: about
-**6 to 7 minutes** (about 1 minute of tests, build and push, 2 minutes for the new task to start, then the canary).
+**6 minutes** (about 1 minute of tests, build and push, the first v2 answers at about 3 min 45 s, then the canary).
 
 The votes are back to zero: they live in the memory of the task, and the deployment replaced the task.
 A real application would keep them in a database.
@@ -197,7 +206,7 @@ A real application would keep them in a database.
     git commit -am "Try v0" && git push
 
 The `test` job goes red (`only 1/10 recognised`), `deploy` is skipped, and the live app keeps running the
-previous version. Put things back with `git revert HEAD && git push`. Measured time to red: **23 seconds**.
+previous version. Put things back with `git revert HEAD && git push`. Measured time to red: **22 to 23 seconds**.
 
 ## Common errors
 
