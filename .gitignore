@@ -3,3 +3,4 @@ __pycache__/
 .pytest_cache/
 data/
 models/v2.onnx
+.claude/
