@@ -86,7 +86,7 @@ jobs:
 
       - name: Wait until every visitor gets the new commit
         run: |
-          URL=https://$(aws ecs describe-express-gateway-service --service-arn "$SERVICE_ARN" \
+          URL=$(aws ecs describe-express-gateway-service --service-arn "$SERVICE_ARN" \
             --query 'service.activeConfigurations[0].ingressPaths[0].endpoint' --output text)
           echo "Polling $URL/health for commit $COMMIT"
           # During the canary only 5% of requests reach the new version, so 10 answers in a row means 100%.

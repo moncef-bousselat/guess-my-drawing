@@ -32,7 +32,7 @@ else
   echo "$SERVICE already exists ($(status)), not changed"
 fi
 
-URL=https://$(aws ecs describe-express-gateway-service --region $REGION --service-arn "$ARN" \
+URL=$(aws ecs describe-express-gateway-service --region $REGION --service-arn "$ARN" \
   --query 'service.activeConfigurations[0].ingressPaths[0].endpoint' --output text)
 echo "Waiting for $URL/health to answer..."
 until curl -fs --max-time 5 "$URL/health"; do sleep 5; done
