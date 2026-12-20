@@ -10,13 +10,17 @@ REGION=eu-west-3
 NAME=guess-my-drawing
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text) || exit 1
 
+status() {
+  aws ecs describe-express-gateway-service --region $REGION --service-arn "$1" \
+    --query service.status.statusCode --output text 2>/dev/null || echo MISSING
+}
+
 for SERVICE in $NAME $NAME-backup; do
   ARN=arn:aws:ecs:$REGION:$ACCOUNT:service/default/$SERVICE
-  if aws ecs describe-express-gateway-service --region $REGION --service-arn "$ARN" \
-       --query service.status.statusCode --output text 2>/dev/null | grep -qv INACTIVE; then
+  if [[ ! $(status "$ARN") =~ ^(MISSING|INACTIVE)$ ]]; then
     echo "== Deleting service $SERVICE (the load balancer goes when no service uses it)"
-    aws ecs delete-express-gateway-service --region $REGION --service-arn "$ARN" \
-      --monitor-resources RESOURCE --monitor-mode TEXT-ONLY
+    aws ecs delete-express-gateway-service --region $REGION --service-arn "$ARN" --query service.status.statusCode --output text
+    until [[ $(status "$ARN") =~ ^(MISSING|INACTIVE)$ ]]; do echo "$(date +%T)  $(status "$ARN")"; sleep 10; done
   fi
 done
 

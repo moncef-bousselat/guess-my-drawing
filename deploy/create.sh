@@ -27,7 +27,7 @@ if [[ $(status) =~ ^(MISSING|INACTIVE)$ ]]; then
     --health-check-path /health \
     --cpu 1024 --memory 2048 \
     --scaling-target "minTaskCount=1,maxTaskCount=1" \
-    --monitor-resources DEPLOYMENT --monitor-mode TEXT-ONLY
+    --query service.status.statusCode --output text
 else
   echo "$SERVICE already exists ($(status)), not changed"
 fi
@@ -35,6 +35,7 @@ fi
 URL=$(aws ecs describe-express-gateway-service --region $REGION --service-arn "$ARN" \
   --query 'service.activeConfigurations[0].ingressPaths[0].endpoint' --output text)
 echo "Waiting for $URL/health to answer..."
-until curl -fs --max-time 5 "$URL/health"; do sleep 5; done
+# shortcut: no --monitor-resources, it keeps watching after the deployment is done and never exits
+until curl -fs --max-time 5 "$URL/health"; do echo "$(date +%T)  not answering yet"; sleep 10; done
 echo
 echo "Live: $URL     (QR code and votes: $URL/live)"
